@@ -231,7 +231,7 @@ function Block({ sheet, side, setSheet, openCell, openSign }) {
   );
 }
 
-function Sheet({ sheet, setSheet, exportRef, scale, addToast, onClear }) {
+function Sheet({ sheet, setSheet, exportRef, scale, addToast, onClear, full, onToggleFull }) {
   const [cell, setCell] = useState(null);
   const [signSide, setSignSide] = useState(null);
   const [confirmAbort, setConfirmAbort] = useState(false);
@@ -284,12 +284,24 @@ function Sheet({ sheet, setSheet, exportRef, scale, addToast, onClear }) {
   const hf = "h-7 bg-white border border-slate-400 px-1.5 text-[13px] text-slate-900 w-full";
   return (
     <>
+      {full ? (
+        <button aria-label="Quitter le plein écran" onClick={onToggleFull}
+          className="fixed top-2 left-1/2 -translate-x-1/2 z-[70] w-10 h-10 rounded-full bg-black/60 text-white text-lg shadow-lg opacity-40 hover:opacity-100 transition-opacity">
+          ✕
+        </button>
+      ) : (
       <div className="sticky top-0 z-40 bg-primary/95 backdrop-blur border-b border-white/10 px-4 py-2 flex gap-2 justify-end">
+        <button className={btnGhost} onClick={onToggleFull} aria-label="Plein écran" title="Plein écran">
+          <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />
+          </svg>
+        </button>
         <button className={btnGhost} onClick={() => setConfirmAbort(true)}>Abandonner</button>
         <button className={btnAccent} onClick={finish}>Terminer</button>
       </div>
+      )}
 
-      <div className="overflow-hidden pb-14" style={{ zoom: scale }}>
+      <div className="overflow-x-auto pb-14" style={{ zoom: scale }}>
         <div ref={exportRef} className="bg-white p-3 mx-auto text-slate-900 rounded-xl shadow-lg" style={{ width: SHEET_W + 24 }}>
           <div className="flex gap-4 items-start mb-2">
             <img src="/logo_fbep.png" alt="FBEP" className="h-14 mr-2" />
@@ -357,6 +369,7 @@ function Sheet({ sheet, setSheet, exportRef, scale, addToast, onClear }) {
 export default function FbepPage({ addToast }) {
   const [sheet, setSheet] = useState(loadDraft);
   const [scale, setScale] = useState(1);
+  const [full, setFull] = useState(false);
   const exportRef = useRef(null);
 
   useEffect(() => {
@@ -367,12 +380,49 @@ export default function FbepPage({ addToast }) {
   }, [sheet, addToast]);
 
   useEffect(() => {
-    const fit = () => setScale(Math.min(1, window.innerWidth / (SHEET_W + 24)));
+    const fit = () => {
+      // En paysage la feuille tient presque en largeur : on autorise un zoom plus petit.
+      const floor = window.innerWidth > window.innerHeight ? 0.5 : 0.7;
+      setScale(Math.max(floor, Math.min(1, window.innerWidth / (SHEET_W + 24))));
+    };
     fit();
     window.addEventListener("resize", fit);
     return () => window.removeEventListener("resize", fit);
   }, []);
 
+  // iOS iPhone n'a pas d'API plein écran : le mode CSS (fixed) masque alors seulement le menu.
+  const toggleFull = async () => {
+    const next = !full;
+    setFull(next);
+    try {
+      if (next) {
+        await document.documentElement.requestFullscreen?.();
+        await screen.orientation?.lock?.("landscape");
+      } else {
+        screen.orientation?.unlock?.();
+        if (document.fullscreenElement) await document.exitFullscreen();
+      }
+    } catch { /* API non disponible : le mode CSS suffit */ }
+  };
+
+  useEffect(() => {
+    const sync = () => { if (!document.fullscreenElement) setFull(false); };
+    document.addEventListener("fullscreenchange", sync);
+    return () => document.removeEventListener("fullscreenchange", sync);
+  }, []);
+
+  useEffect(() => {
+    if (!sheet) {
+      setFull(false);
+      if (document.fullscreenElement) document.exitFullscreen();
+    }
+  }, [sheet]);
+
   if (!sheet) return <StartScreen onStart={setSheet} />;
-  return <Sheet sheet={sheet} setSheet={setSheet} exportRef={exportRef} scale={scale} addToast={addToast} onClear={() => setSheet(null)} />;
+  return (
+    <div className={full ? "fixed inset-0 z-[60] overflow-y-auto bg-surface" : ""}>
+      <Sheet sheet={sheet} setSheet={setSheet} exportRef={exportRef} scale={scale} addToast={addToast}
+        onClear={() => setSheet(null)} full={full} onToggleFull={toggleFull} />
+    </div>
+  );
 }
