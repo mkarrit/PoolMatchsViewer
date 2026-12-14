@@ -2,6 +2,7 @@ import React, { memo } from "react";
 import { Routes, Route, NavLink } from "react-router-dom";
 import TvPage from "./pages/TvPage";
 import AdminPage from "./pages/AdminPage";
+import FbepPage from "./pages/FbepPage";
 import { ToastContainer } from "./components/Toast";
 import Footer from "./components/Footer";
 import ErrorBoundary from "./components/ErrorBoundary";
@@ -25,6 +26,10 @@ const Navigation = memo(function Navigation() {
           <div className="w-px h-4 bg-white/10"></div>
           <NavLink to="/admin" className={linkClass}>
             ⚙️ Admin
+          </NavLink>
+          <div className="w-px h-4 bg-white/10"></div>
+          <NavLink to="/fbep" className={linkClass}>
+            📋 FBEP régional
           </NavLink>
         </div>
       </div>
@@ -56,6 +61,7 @@ export default function App() {
         <Routes>
           <Route path="/" element={<TvPage />} />
           <Route path="/admin" element={<AdminPage addToast={addToast} />} />
+          <Route path="/fbep" element={<FbepPage addToast={addToast} />} />
           <Route path="*" element={<NotFound />} />
         </Routes>
       </ErrorBoundary>
