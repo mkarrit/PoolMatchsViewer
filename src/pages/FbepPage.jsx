@@ -2,8 +2,8 @@ import React, { useEffect, useRef, useState } from "react";
 import { toJpeg, toPng } from "html-to-image";
 import { jsPDF } from "jspdf";
 import {
-  STORAGE_KEY, FRAMES, LETTERS, BREAKS, scheduled, newSheet, setScore,
-  setPlayer, clearFrame, won, stats, total, validate,
+  STORAGE_KEY, FRAMES, LETTERS, BREAKS, scheduled, newSheet, setScore, allowedScores,
+  setPlayer, clearFrame, won, stats, total, validate, isForfeit, frameValue,
 } from "../utils/fbep";
 
 // 1158 (colonnes) + 21 (interstices) + 4 (padding) = 1183, +1 de marge.
@@ -29,21 +29,78 @@ const btn = "px-4 py-2 rounded-lg font-semibold text-sm transition-colors";
 const btnAccent = `${btn} bg-accent text-black hover:opacity-90`;
 const btnGhost = `${btn} bg-white/10 hover:bg-white/20`;
 
-function StartScreen({ onStart }) {
-  const [local, setLocal] = useState("");
-  const [visitor, setVisitor] = useState("");
-  const ok = local.trim() && visitor.trim();
+function TeamCard({ title, letters, team, onChange }) {
   const field = "w-full px-3 py-2 rounded-lg bg-glass-medium border border-white/10 focus:outline-none focus:border-accent";
+  const setName = (k, v) => onChange({ ...team, players: team.players.map((p, n) => (n === k ? v : p)) });
+  const row = (k, placeholder) => (
+    <label key={k} className="flex items-center gap-2">
+      <span className="w-7 h-7 shrink-0 rounded-md bg-white/10 flex items-center justify-center text-xs font-bold">{letters[k]}</span>
+      <input className={field} placeholder={placeholder} value={team.players[k]} onChange={(e) => setName(k, e.target.value)} />
+    </label>
+  );
   return (
-    <div className="max-w-md mx-auto p-6 space-y-4">
-      <img src="/logo_fbep.png" alt="FBEP" className="h-20 mx-auto" />
+    <section className="bg-glass-light border border-white/10 rounded-2xl p-4 space-y-3">
+      <h2 className="text-sm font-semibold uppercase tracking-wide text-accent">{title}</h2>
+      <input className={`${field} font-bold text-base`} placeholder="Nom de l'équipe" value={team.name}
+        onChange={(e) => onChange({ ...team, name: e.target.value })} />
+      <p className="text-xs text-text-muted pt-1">Joueurs titulaires</p>
+      {[0, 1, 2].map((k) => row(k, "Nom du joueur"))}
+      {row(3, "4e joueur (optionnel)")}
+      {!team.players[3].trim() && team.players.slice(4).some((n) => n.trim()) && (
+        <p className="text-xs text-amber-300">Le premier remplaçant saisi deviendra le 4e titulaire.</p>
+      )}
+      <p className="text-xs text-text-muted pt-1">Remplaçants (optionnel)</p>
+      {[4, 5, 6].map((k) => row(k, "Nom du remplaçant"))}
+    </section>
+  );
+}
+
+// 4e titulaire vide + un remplaçant saisi : le remplaçant devient le 4e titulaire.
+const prepare = (team) => {
+  const players = [...team.players];
+  const k = players.findIndex((n, idx) => idx > 3 && n.trim());
+  if (!players[3].trim() && k > -1) [players[3], players[k]] = [players[k], ""];
+  return { name: team.name.trim(), players };
+};
+
+// Aperçu en lecture seule de la feuille telle qu'elle sera créée.
+function Preview({ sheet, onClose }) {
+  const scale = Math.max(0.5, Math.min(1, (window.innerWidth - 16) / (SHEET_W + 24)));
+  return (
+    <div className="fixed inset-0 z-50 bg-black/85 overflow-auto">
+      <div className="sticky top-0 z-10 bg-primary/95 backdrop-blur border-b border-white/10 px-4 py-2 flex items-center gap-2">
+        <h2 className="font-bold mr-auto">Aperçu de la feuille</h2>
+        <button className={btnAccent} onClick={onClose}>Fermer</button>
+      </div>
+      <div className="p-2" style={{ zoom: scale }}>
+        <Paper sheet={sheet} readOnly />
+      </div>
+    </div>
+  );
+}
+
+const blankTeam = () => ({ name: "", players: Array(7).fill("") });
+
+function StartScreen({ onStart }) {
+  const [local, setLocal] = useState(blankTeam);
+  const [visitor, setVisitor] = useState(blankTeam);
+  const [preview, setPreview] = useState(false);
+  const ok = local.name.trim() && visitor.name.trim();
+  return (
+    <div className="max-w-3xl mx-auto p-4 pb-16 space-y-4">
+      <img src="/logo_fbep.png" alt="FBEP" className="h-16 mx-auto" />
       <h1 className="text-xl font-bold text-center">Feuille de match FBEP régional</h1>
-      <input className={field} placeholder="Équipe locale" value={local} onChange={(e) => setLocal(e.target.value)} />
-      <input className={field} placeholder="Équipe visiteur" value={visitor} onChange={(e) => setVisitor(e.target.value)} />
-      <button disabled={!ok} onClick={() => onStart(newSheet(local.trim(), visitor.trim()))}
-        className={`${btnAccent} w-full disabled:opacity-40`}>
+      <div className="grid md:grid-cols-2 gap-4">
+        <TeamCard title="Équipe locale" letters={LETTERS.L} team={local} onChange={setLocal} />
+        <TeamCard title="Équipe visiteur" letters={LETTERS.V} team={visitor} onChange={setVisitor} />
+      </div>
+      <button className={`${btnGhost} w-full py-3 text-base`} onClick={() => setPreview(true)}>Aperçu de la feuille</button>
+      <button disabled={!ok} onClick={() => onStart(newSheet(prepare(local), prepare(visitor)))}
+        className={`${btnAccent} w-full py-3 text-base disabled:opacity-40`}>
         Commencer
       </button>
+      <p className="text-xs text-text-muted text-center">Les noms restent modifiables depuis la feuille.</p>
+      {preview && <Preview sheet={newSheet(prepare(local), prepare(visitor))} onClose={() => setPreview(false)} />}
     </div>
   );
 }
@@ -121,8 +178,11 @@ function CellModal({ sheet, cell, onChange, onClose }) {
   return (
     <Modal>
       <p className="font-semibold mb-3">{name(r)} - partie {i + 1}</p>
-      <div className="grid grid-cols-4 gap-2">
-        {[0, 1, 2, 3].map((v) => (
+      <p className="text-xs text-text-muted mb-2">
+        {BREAKS[side].includes(i + 1) ? "Casse ferme : 0, 1 ou 3" : "0, 1 ou 2"}
+      </p>
+      <div className="grid grid-cols-3 gap-2">
+        {allowedScores(side, i).map((v) => (
           <button key={v} className={`${btnAccent} text-2xl py-4`}
             onClick={() => { onChange(setScore(sheet, side, i, v)); onClose(); }}>{v}</button>
         ))}
@@ -151,7 +211,7 @@ const inputName = "w-full h-full bg-transparent px-2 text-[16px] font-bold text-
 const head = "bg-slate-700 flex items-center justify-center text-[12px] font-semibold text-white text-center leading-tight";
 const light = "bg-slate-100 flex items-center justify-center text-[12px] font-semibold text-slate-600";
 
-function Block({ sheet, side, setSheet, openCell, openSign }) {
+function Block({ sheet, side, setSheet, openCell, openSign, readOnly }) {
   const t = sheet[side];
   const isL = side === "L";
   const upd = (patch) => setSheet({ ...sheet, [side]: { ...t, ...patch } });
@@ -163,16 +223,16 @@ function Block({ sheet, side, setSheet, openCell, openSign }) {
   cells.push(<div key="h1" className={head} style={pos(1, 1, 1, 2)}>{isL ? "EQUIPE LOCALE" : "EQUIPE VISITEUR"}</div>);
   cells.push(<div key="h2" className={head} style={pos(1, 3)}>N° EQUIPE</div>);
   cells.push(<div key="n1" className="bg-white" style={pos(2, 1, 1, 2)}>
-    <input className={inputName} value={t.name} onChange={(e) => upd({ name: e.target.value })} /></div>);
+    <input className={inputName} readOnly={readOnly} value={t.name} onChange={(e) => upd({ name: e.target.value })} /></div>);
   cells.push(<div key="n2" className="bg-white" style={pos(2, 3)}>
-    <input className={input} value={t.num} onChange={(e) => upd({ num: e.target.value })} /></div>);
+    <input className={input} readOnly={readOnly} value={t.num} onChange={(e) => upd({ num: e.target.value })} /></div>);
   cells.push(<div key="j1" className={head} style={pos(3, 1, 1, 2)}>JOUEUR</div>);
   cells.push(<div key="j2" className={head} style={pos(3, 3)}>N° LICENCE</div>);
   cells.push(<div key="nb" className={head} style={pos(1, 20, 3)}>Nb<br />parties<br />jouées</div>);
   cells.push(<div key="cu" className={head} style={pos(1, 21, 3)}>Cumul<br />des<br />points</div>);
   cells.push(<div key="sg" className="bg-white italic text-[12px] text-slate-600 flex items-center justify-center" style={pos(1, 22, 3)}>Signature du capitaine</div>);
   cells.push(
-    <button key="sig" type="button" onClick={() => openSign(side)} className="bg-white flex items-center justify-center" style={pos(4, 22, 4)}>
+    <button key="sig" type="button" disabled={readOnly} onClick={() => openSign(side)} className="bg-white flex items-center justify-center" style={pos(4, 22, 4)}>
       {t.signature
         ? <img src={t.signature} alt="Signature" className="max-h-full max-w-full" />
         : <span className="text-[11px] text-slate-400 print:hidden">Toucher pour signer</span>}
@@ -202,9 +262,9 @@ function Block({ sheet, side, setSheet, openCell, openSign }) {
     const p = t.players[r];
     cells.push(<div key={`l${r}`} className={`${light} ${r >= 4 ? "!bg-emerald-100 !text-emerald-800" : "!bg-slate-200"}`} style={pos(row, 1)}>{LETTERS[side][r]}</div>);
     cells.push(<div key={`pn${r}`} className={r >= 4 ? "bg-emerald-50" : "bg-white"} style={pos(row, 2)}>
-      <input className={inputName} value={p.name} onChange={(e) => updPlayer(r, { name: e.target.value })} /></div>);
+      <input className={inputName} readOnly={readOnly} value={p.name} onChange={(e) => updPlayer(r, { name: e.target.value })} /></div>);
     cells.push(<div key={`pl${r}`} className={r >= 4 ? "bg-emerald-50" : "bg-white"} style={pos(row, 3)}>
-      <input className={input} value={p.lic} onChange={(e) => updPlayer(r, { lic: e.target.value })} /></div>);
+      <input className={input} readOnly={readOnly} value={p.lic} onChange={(e) => updPlayer(r, { lic: e.target.value })} /></div>);
     const st = stats(sheet, side, r);
     cells.push(<div key={`s1${r}`} className="bg-white flex items-center justify-center text-[13px]" style={pos(row, 20)}>{st.played || ""}</div>);
     cells.push(<div key={`s2${r}`} className="bg-white flex items-center justify-center text-[13px]" style={pos(row, 21)}>{st.played ? st.points : ""}</div>);
@@ -214,12 +274,16 @@ function Block({ sheet, side, setSheet, openCell, openSign }) {
       if (r < 4 && !sched) { cells.push(<div key={`x${r}-${i}`} className="bg-slate-200" style={pos(row, 4 + i)} />); continue; }
       if (r >= 4 && i < 4) continue; // logo
       const mine = f.by === r;
+      const ownForfeit = isForfeit(sheet, side, i);
+      // Parties forfait : non modifiables. Équipe à 3 : pas de remplaçant.
+      const locked = ownForfeit || isForfeit(sheet, side === "L" ? "V" : "L", i) || (r >= 4 && !t.players[3].name.trim());
+      const v = frameValue(sheet, side, i);
       cells.push(
-        <button key={`x${r}-${i}`} type="button" onClick={() => openCell({ side, i, r })}
-          className={`relative flex items-center justify-center hover:bg-cyan-100 ${r >= 4 ? "bg-emerald-50" : "bg-white"}`} style={pos(row, 4 + i)}>
+        <button key={`x${r}-${i}`} type="button" disabled={locked || readOnly} onClick={() => openCell({ side, i, r })}
+          className={`relative flex items-center justify-center ${locked || readOnly ? "cursor-default" : "hover:bg-cyan-100"} ${r >= 4 ? "bg-emerald-50" : "bg-white"}`} style={pos(row, 4 + i)}>
           {mine && r >= 4 && <span className="absolute inset-0 border-2 border-blue-900" />}
-          {r < 4 && !mine && <Cross />}
-          {mine && f.v !== null && <span className="text-[15px] font-bold text-blue-900">{f.v}</span>}
+          {((r < 4 && !mine) || (ownForfeit && r === 3)) && <Cross />}
+          {mine && !ownForfeit && v !== null && <span className="text-[15px] font-bold text-blue-900">{v}</span>}
         </button>);
     }
   }
@@ -232,6 +296,32 @@ function Block({ sheet, side, setSheet, openCell, openSign }) {
   );
 }
 
+// La feuille complète (en-tête + 2 blocs) ; readOnly pour l'aperçu.
+function Paper({ sheet, setSheet = () => {}, openCell = () => {}, openSign = () => {}, innerRef, readOnly }) {
+  const h = sheet.header;
+  const setH = (k) => (e) => setSheet({ ...sheet, header: { ...h, [k]: e.target.value } });
+  const hf = "h-7 bg-white border border-slate-400 px-1.5 text-[13px] text-slate-900 w-full";
+  return (
+    <div ref={innerRef} className="bg-white p-3 mx-auto text-slate-900 rounded-xl shadow-lg" style={{ width: SHEET_W + 24 }}>
+      <div className="flex gap-4 items-start mb-2">
+        <img src="/logo_fbep.png" alt="FBEP" className="h-14 mr-2" />
+        <div className="text-[13px] space-y-1 w-72 whitespace-nowrap">
+          <label className="flex gap-2 items-center">Opérateur :<input className={hf} readOnly={readOnly} value={h.operator} onChange={setH("operator")} /></label>
+          <label className="flex gap-2 items-center">N° :<input className={hf} readOnly={readOnly} value={h.operatorNum} onChange={setH("operatorNum")} /></label>
+        </div>
+        {[["division", "DIVISION"], ["group", "GROUPE"], ["journee", "JOURNEE"], ["date", "DATE"]].map(([k, l]) => (
+          <label key={k} className="flex-1 text-center text-[12px]">
+            <div className="bg-slate-700 text-white py-0.5 font-semibold rounded-t">{l}</div>
+            <input className={`${hf} text-center h-8`} readOnly={readOnly} value={h[k]} onChange={setH(k)} />
+          </label>
+        ))}
+      </div>
+      <Block sheet={sheet} side="L" setSheet={setSheet} openCell={openCell} openSign={openSign} readOnly={readOnly} />
+      <Block sheet={sheet} side="V" setSheet={setSheet} openCell={openCell} openSign={openSign} readOnly={readOnly} />
+    </div>
+  );
+}
+
 function Sheet({ sheet, setSheet, exportRef, scale, addToast, onClear, full, onToggleFull }) {
   const [cell, setCell] = useState(null);
   const [signSide, setSignSide] = useState(null);
@@ -239,9 +329,6 @@ function Sheet({ sheet, setSheet, exportRef, scale, addToast, onClear, full, onT
   const [errors, setErrors] = useState(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const h = sheet.header;
-  const setH = (k) => (e) => setSheet({ ...sheet, header: { ...h, [k]: e.target.value } });
-
   const finish = () => {
     const errs = validate(sheet);
     if (errs.length) setErrors(errs); else setExportOpen(true);
@@ -282,7 +369,6 @@ function Sheet({ sheet, setSheet, exportRef, scale, addToast, onClear, full, onT
     }
   };
 
-  const hf = "h-7 bg-white border border-slate-400 px-1.5 text-[13px] text-slate-900 w-full";
   return (
     <>
       {full ? (
@@ -303,23 +389,7 @@ function Sheet({ sheet, setSheet, exportRef, scale, addToast, onClear, full, onT
       )}
 
       <div className={`overflow-x-auto ${full ? "" : "pb-14"}`} style={{ zoom: scale }}>
-        <div ref={exportRef} className="bg-white p-3 mx-auto text-slate-900 rounded-xl shadow-lg" style={{ width: SHEET_W + 24 }}>
-          <div className="flex gap-4 items-start mb-2">
-            <img src="/logo_fbep.png" alt="FBEP" className="h-14 mr-2" />
-            <div className="text-[13px] space-y-1 w-72 whitespace-nowrap">
-              <label className="flex gap-2 items-center">Opérateur :<input className={hf} value={h.operator} onChange={setH("operator")} /></label>
-              <label className="flex gap-2 items-center">N° :<input className={hf} value={h.operatorNum} onChange={setH("operatorNum")} /></label>
-            </div>
-            {[["division", "DIVISION"], ["group", "GROUPE"], ["journee", "JOURNEE"], ["date", "DATE"]].map(([k, l]) => (
-              <label key={k} className="flex-1 text-center text-[12px]">
-                <div className="bg-slate-700 text-white py-0.5 font-semibold rounded-t">{l}</div>
-                <input className={`${hf} text-center h-8`} value={h[k]} onChange={setH(k)} />
-              </label>
-            ))}
-          </div>
-          <Block sheet={sheet} side="L" setSheet={setSheet} openCell={setCell} openSign={setSignSide} />
-          <Block sheet={sheet} side="V" setSheet={setSheet} openCell={setCell} openSign={setSignSide} />
-        </div>
+        <Paper sheet={sheet} setSheet={setSheet} openCell={setCell} openSign={setSignSide} innerRef={exportRef} />
       </div>
 
       {cell && <CellModal sheet={sheet} cell={cell} onChange={setSheet} onClose={() => setCell(null)} />}
