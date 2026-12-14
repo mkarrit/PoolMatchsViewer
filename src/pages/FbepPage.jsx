@@ -8,6 +8,7 @@ import {
 
 // 1158 (colonnes) + 21 (interstices) + 4 (padding) = 1183, +1 de marge.
 const SHEET_W = 1184;
+const SHEET_H = 718; // hauteur mesurée de la feuille à l'échelle 1
 const COLS = "24px 30px 200px 110px repeat(16,34px) 50px 50px 150px";
 
 const loadDraft = () => {
@@ -301,7 +302,7 @@ function Sheet({ sheet, setSheet, exportRef, scale, addToast, onClear, full, onT
       </div>
       )}
 
-      <div className="overflow-x-auto pb-14" style={{ zoom: scale }}>
+      <div className={`overflow-x-auto ${full ? "" : "pb-14"}`} style={{ zoom: scale }}>
         <div ref={exportRef} className="bg-white p-3 mx-auto text-slate-900 rounded-xl shadow-lg" style={{ width: SHEET_W + 24 }}>
           <div className="flex gap-4 items-start mb-2">
             <img src="/logo_fbep.png" alt="FBEP" className="h-14 mr-2" />
@@ -368,7 +369,7 @@ function Sheet({ sheet, setSheet, exportRef, scale, addToast, onClear, full, onT
 
 export default function FbepPage({ addToast }) {
   const [sheet, setSheet] = useState(loadDraft);
-  const [scale, setScale] = useState(1);
+  const [win, setWin] = useState({ w: window.innerWidth, h: window.innerHeight });
   const [full, setFull] = useState(false);
   const exportRef = useRef(null);
 
@@ -380,11 +381,7 @@ export default function FbepPage({ addToast }) {
   }, [sheet, addToast]);
 
   useEffect(() => {
-    const fit = () => {
-      // En paysage la feuille tient presque en largeur : on autorise un zoom plus petit.
-      const floor = window.innerWidth > window.innerHeight ? 0.5 : 0.7;
-      setScale(Math.max(floor, Math.min(1, window.innerWidth / (SHEET_W + 24))));
-    };
+    const fit = () => setWin({ w: window.innerWidth, h: window.innerHeight });
     fit();
     window.addEventListener("resize", fit);
     return () => window.removeEventListener("resize", fit);
@@ -419,8 +416,22 @@ export default function FbepPage({ addToast }) {
   }, [sheet]);
 
   if (!sheet) return <StartScreen onStart={setSheet} />;
+
+  // Plein écran en portrait : la feuille pivote à 90° pour exploiter la longueur de l'écran.
+  const rotated = full && win.h > win.w;
+  const ew = rotated ? win.h : win.w;
+  const eh = rotated ? win.w : win.h;
+  const fitW = ew / (SHEET_W + 24);
+  // Plein écran : toute la feuille tient dans l'écran. Sinon zoom mini, avec défilement.
+  const scale = full
+    ? Math.min(1, fitW, eh / SHEET_H)
+    : Math.max(win.w > win.h ? 0.5 : 0.7, Math.min(1, fitW));
+  const wrapStyle = rotated
+    ? { top: 0, left: win.w, width: win.h, height: win.w, transformOrigin: "top left", transform: "rotate(90deg)" }
+    : undefined;
   return (
-    <div className={full ? "fixed inset-0 z-[60] overflow-y-auto bg-surface" : ""}>
+    <div style={wrapStyle}
+      className={full ? `fixed z-[60] overflow-auto bg-surface flex items-center justify-center ${rotated ? "" : "inset-0"}` : ""}>
       <Sheet sheet={sheet} setSheet={setSheet} exportRef={exportRef} scale={scale} addToast={addToast}
         onClear={() => setSheet(null)} full={full} onToggleFull={toggleFull} />
     </div>
