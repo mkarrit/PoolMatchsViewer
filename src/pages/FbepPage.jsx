@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { toJpeg, toPng } from "html-to-image";
-import { jsPDF } from "jspdf";
+import { toBlob } from "html-to-image";
 import {
   STORAGE_KEY, FRAMES, LETTERS, BREAKS, scheduled, newSheet, setScore, allowedScores,
   setPlayer, clearFrame, won, stats, total, validate, isForfeit, frameValue,
@@ -8,8 +7,9 @@ import {
 
 // 1158 (colonnes) + 21 (interstices) + 4 (padding) = 1183, +1 de marge.
 const SHEET_W = 1184;
-const SHEET_H = 718; // hauteur mesurée de la feuille à l'échelle 1
-const COLS = "24px 30px 200px 110px repeat(16,34px) 50px 50px 150px";
+// Plein écran : la largeur en plus est répartie entre la colonne des noms et les 16 parties.
+const cols = (extra) => `24px 30px ${200 + extra * 0.4}px 110px repeat(16,${34 + (extra * 0.6) / 16}px) 50px 50px 150px`;
+const SHEET_H = 718; // hauteur naturelle mesurée à l'échelle 1 (20 lignes de 28 px)
 
 const loadDraft = () => {
   try { return JSON.parse(localStorage.getItem(STORAGE_KEY)); } catch { return null; }
@@ -24,6 +24,8 @@ function Modal({ children, danger, success }) {
     </div>
   );
 }
+
+const SCORE_LABEL = { 0: "Perdu", 1: "Gagné", 2: "Reprise ferme", 3: "Casse ferme" };
 
 const btn = "px-4 py-2 rounded-lg font-semibold text-sm transition-colors";
 const btnAccent = `${btn} bg-accent text-black hover:opacity-90`;
@@ -178,13 +180,12 @@ function CellModal({ sheet, cell, onChange, onClose }) {
   return (
     <Modal>
       <p className="font-semibold mb-3">{name(r)} - partie {i + 1}</p>
-      <p className="text-xs text-text-muted mb-2">
-        {BREAKS[side].includes(i + 1) ? "Casse ferme : 0, 1 ou 3" : "0, 1 ou 2"}
-      </p>
       <div className="grid grid-cols-3 gap-2">
         {allowedScores(side, i).map((v) => (
-          <button key={v} className={`${btnAccent} text-2xl py-4`}
-            onClick={() => { onChange(setScore(sheet, side, i, v)); onClose(); }}>{v}</button>
+          <button key={v} className={`${btnAccent} py-4 text-sm leading-tight`}
+            onClick={() => { onChange(setScore(sheet, side, i, v)); onClose(); }}>
+            {SCORE_LABEL[v]}
+          </button>
         ))}
       </div>
       <div className="flex gap-2 justify-end mt-4 flex-wrap">
@@ -211,7 +212,7 @@ const inputName = "w-full h-full bg-transparent px-2 text-[16px] font-bold text-
 const head = "bg-slate-700 flex items-center justify-center text-[12px] font-semibold text-white text-center leading-tight";
 const light = "bg-slate-100 flex items-center justify-center text-[12px] font-semibold text-slate-600";
 
-function Block({ sheet, side, setSheet, openCell, openSign, readOnly }) {
+function Block({ sheet, side, setSheet, openCell, openSign, readOnly, fit }) {
   const t = sheet[side];
   const isL = side === "L";
   const upd = (patch) => setSheet({ ...sheet, [side]: { ...t, ...patch } });
@@ -290,19 +291,19 @@ function Block({ sheet, side, setSheet, openCell, openSign, readOnly }) {
 
   return (
     <div className="grid bg-slate-500 gap-px p-[2px] mb-5 text-slate-900 rounded-md overflow-hidden"
-      style={{ gridTemplateColumns: COLS, gridAutoRows: "28px", width: SHEET_W }}>
+      style={{ gridTemplateColumns: cols(fit.extra), gridAutoRows: `${fit.rowH}px`, width: SHEET_W + fit.extra }}>
       {cells}
     </div>
   );
 }
 
 // La feuille complète (en-tête + 2 blocs) ; readOnly pour l'aperçu.
-function Paper({ sheet, setSheet = () => {}, openCell = () => {}, openSign = () => {}, innerRef, readOnly }) {
+function Paper({ sheet, setSheet = () => {}, openCell = () => {}, openSign = () => {}, innerRef, readOnly, fit = { extra: 0, rowH: 28 }, bleed }) {
   const h = sheet.header;
   const setH = (k) => (e) => setSheet({ ...sheet, header: { ...h, [k]: e.target.value } });
   const hf = "h-7 bg-white border border-slate-400 px-1.5 text-[13px] text-slate-900 w-full";
   return (
-    <div ref={innerRef} className="bg-white p-3 mx-auto text-slate-900 rounded-xl shadow-lg" style={{ width: SHEET_W + 24 }}>
+    <div ref={innerRef} className={`bg-white p-3 text-slate-900 ${bleed ? "" : "mx-auto rounded-xl shadow-lg"}`} style={{ width: SHEET_W + 24 + fit.extra }}>
       <div className="flex gap-4 items-start mb-2">
         <img src="/logo_fbep.png" alt="FBEP" className="h-14 mr-2" />
         <div className="text-[13px] space-y-1 w-72 whitespace-nowrap">
@@ -316,57 +317,96 @@ function Paper({ sheet, setSheet = () => {}, openCell = () => {}, openSign = () 
           </label>
         ))}
       </div>
-      <Block sheet={sheet} side="L" setSheet={setSheet} openCell={openCell} openSign={openSign} readOnly={readOnly} />
-      <Block sheet={sheet} side="V" setSheet={setSheet} openCell={openCell} openSign={openSign} readOnly={readOnly} />
+      <Block sheet={sheet} side="L" setSheet={setSheet} openCell={openCell} openSign={openSign} readOnly={readOnly} fit={fit} />
+      <Block sheet={sheet} side="V" setSheet={setSheet} openCell={openCell} openSign={openSign} readOnly={readOnly} fit={fit} />
     </div>
   );
 }
 
-function Sheet({ sheet, setSheet, exportRef, scale, addToast, onClear, full, onToggleFull }) {
+// Enregistre la feuille en image. Rien n'est supprimé tant que l'utilisateur ne confirme pas.
+function ExportModal({ exportRef, sheet, scale, onBack, onDone }) {
+  const [img, setImg] = useState(null); // { blob, url }
+  const [failed, setFailed] = useState(false);
+  const [tried, setTried] = useState(false);
+  const name = `feuille_fbep_${sheet.L.name}_${sheet.V.name}`.replace(/\W+/g, "_");
+
+  // L'image est prête avant le clic : iOS refuse le partage si on attend trop après le geste.
+  useEffect(() => {
+    let url;
+    let cancelled = false;
+    const node = exportRef.current;
+    const wrap = node.parentElement;
+    (async () => {
+      try {
+        wrap.style.zoom = 1; // capture à l'échelle 1, indépendante de l'écran
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const opts = {
+          pixelRatio: 2, backgroundColor: "#ffffff", width: SHEET_W + 24, height: node.scrollHeight,
+          // la marge auto qui centre la feuille décalerait la capture
+          style: { margin: "0", borderRadius: "0", boxShadow: "none" },
+        };
+        // Safari omet les images (logo, signatures) à la 1re capture : on la refait.
+        if (/^((?!chrome|android).)*safari/i.test(navigator.userAgent)) await toBlob(node, opts);
+        const blob = await toBlob(node, opts);
+        if (!blob) throw new Error("capture vide");
+        url = URL.createObjectURL(blob);
+        if (!cancelled) setImg({ blob, url });
+      } catch (e) {
+        console.error(e);
+        if (!cancelled) setFailed(true);
+      } finally {
+        wrap.style.zoom = scale;
+      }
+    })();
+    return () => { cancelled = true; if (url) URL.revokeObjectURL(url); };
+  }, [exportRef, scale]);
+
+  const save = async () => {
+    const file = new File([img.blob], `${name}.png`, { type: "image/png" });
+    try {
+      if (navigator.canShare?.({ files: [file] })) {
+        await navigator.share({ files: [file], title: "Feuille de match FBEP" }); // « Enregistrer l'image » -> Photos
+      } else {
+        const a = document.createElement("a");
+        a.href = img.url; a.download = file.name; a.click();
+      }
+      setTried(true);
+    } catch (e) {
+      if (e.name !== "AbortError") setFailed(true); // annulé par l'utilisateur : pas une erreur
+    }
+  };
+
+  return (
+    <Modal success>
+      <div className="flex flex-col items-center text-center gap-3">
+        <h2 className="text-lg font-bold">Feuille terminée</h2>
+        {img && <img src={img.url} alt="Aperçu de la feuille" className="w-full rounded-lg bg-white" />}
+        {!img && !failed && <p className="text-sm text-text-muted">Préparation de l'image…</p>}
+        {failed && <p className="text-sm text-red-300">L'enregistrement a échoué. Vos données sont conservées : réessayez.</p>}
+        <button disabled={!img} className={`${btn} w-full bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-50`} onClick={save}>
+          {tried ? "Enregistrer à nouveau" : "Enregistrer l'image"}
+        </button>
+        {img && <p className="text-xs text-text-muted">Sur iPhone : choisissez « Enregistrer l'image » pour l'ajouter à Photos. Sinon, appui long sur l'image.</p>}
+        <div className="flex gap-2 w-full">
+          <button className={`${btn} flex-1 bg-white/10 hover:bg-white/20`} onClick={onBack}>Retour à la feuille</button>
+          <button disabled={!tried} className={`${btn} flex-1 bg-white/10 hover:bg-white/20 disabled:opacity-40`} onClick={onDone}>
+            C'est enregistré, terminer
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function Sheet({ sheet, setSheet, exportRef, scale, fit, addToast, onClear, full, onToggleFull }) {
   const [cell, setCell] = useState(null);
   const [signSide, setSignSide] = useState(null);
   const [confirmAbort, setConfirmAbort] = useState(false);
   const [errors, setErrors] = useState(null);
   const [exportOpen, setExportOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const finish = () => {
+    const finish = () => {
     const errs = validate(sheet);
     if (errs.length) setErrors(errs); else setExportOpen(true);
-  };
-
-  const save = async (kind) => {
-    setBusy(true);
-    const wrap = exportRef.current.parentElement;
-    try {
-      // La capture se fait à l'échelle 1 pour ne pas dépendre de l'écran.
-      wrap.style.zoom = 1;
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-      // style : la feuille est centrée par une marge auto, qui décalerait et couperait la capture.
-      const opts = {
-        pixelRatio: 2, backgroundColor: "#ffffff", width: SHEET_W + 24, height: exportRef.current.scrollHeight,
-        style: { margin: "0", borderRadius: "0", boxShadow: "none" },
-      };
-      // JPEG pour le PDF : le PNG pesait ~10 Mo dans le PDF.
-      const png = kind === "pdf" ? await toJpeg(exportRef.current, { ...opts, quality: 0.95 }) : await toPng(exportRef.current, opts);
-      const name = `feuille_fbep_${sheet.L.name}_${sheet.V.name}`.replace(/\W+/g, "_");
-      if (kind === "pdf") {
-        const img = new Image(); img.src = png; await img.decode();
-        const pdf = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
-        const w = 287, ph = (img.height * w) / img.width;
-        pdf.addImage(png, "JPEG", 5, 5, w, ph);
-        pdf.save(`${name}.pdf`);
-      } else {
-        const a = document.createElement("a"); a.href = png; a.download = `${name}.png`; a.click();
-      }
-      onClear();
-      addToast("Feuille enregistrée", "success");
-    } catch (e) {
-      console.error(e);
-      addToast("Échec de l'enregistrement", "error");
-    } finally {
-      wrap.style.zoom = scale;
-      setBusy(false);
-    }
   };
 
   return (
@@ -388,8 +428,8 @@ function Sheet({ sheet, setSheet, exportRef, scale, addToast, onClear, full, onT
       </div>
       )}
 
-      <div className={`overflow-x-auto ${full ? "" : "pb-14"}`} style={{ zoom: scale }}>
-        <Paper sheet={sheet} setSheet={setSheet} openCell={setCell} openSign={setSignSide} innerRef={exportRef} />
+      <div className={full ? "overflow-hidden" : "overflow-x-auto pb-14"} style={{ zoom: scale }}>
+        <Paper sheet={sheet} setSheet={setSheet} openCell={setCell} openSign={setSignSide} innerRef={exportRef} fit={fit} bleed={full} />
       </div>
 
       {cell && <CellModal sheet={sheet} cell={cell} onChange={setSheet} onClose={() => setCell(null)} />}
@@ -420,18 +460,8 @@ function Sheet({ sheet, setSheet, exportRef, scale, addToast, onClear, full, onT
         </Modal>
       )}
       {exportOpen && (
-        <Modal success>
-          <div className="flex flex-col items-center text-center gap-3">
-            <div className="w-12 h-12 rounded-full bg-emerald-600/20 flex items-center justify-center text-2xl">✅</div>
-            <h2 className="text-lg font-bold">Feuille terminée</h2>
-            <p className="text-sm">Enregistrez la feuille sur cet appareil.</p>
-            <div className="grid grid-cols-2 gap-3 w-full mt-2">
-              <button disabled={busy} className={`${btn} bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-50`} onClick={() => save("pdf")}>PDF</button>
-              <button disabled={busy} className={`${btn} bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-50`} onClick={() => save("image")}>Image (PNG)</button>
-            </div>
-            <button disabled={busy} className={`${btn} w-full bg-white/10 hover:bg-white/20`} onClick={() => setExportOpen(false)}>Retour à la feuille</button>
-          </div>
-        </Modal>
+        <ExportModal exportRef={exportRef} sheet={sheet} scale={scale}
+          onBack={() => setExportOpen(false)} onDone={() => { onClear(); addToast("Feuille terminée", "success"); }} />
       )}
     </>
   );
@@ -454,7 +484,8 @@ export default function FbepPage({ addToast }) {
     const fit = () => setWin({ w: window.innerWidth, h: window.innerHeight });
     fit();
     window.addEventListener("resize", fit);
-    return () => window.removeEventListener("resize", fit);
+    window.addEventListener("orientationchange", fit);
+    return () => { window.removeEventListener("resize", fit); window.removeEventListener("orientationchange", fit); };
   }, []);
 
   // iOS iPhone n'a pas d'API plein écran : le mode CSS (fixed) masque alors seulement le menu.
@@ -491,18 +522,21 @@ export default function FbepPage({ addToast }) {
   const rotated = full && win.h > win.w;
   const ew = rotated ? win.h : win.w;
   const eh = rotated ? win.w : win.h;
-  const fitW = ew / (SHEET_W + 24);
-  // Plein écran : toute la feuille tient dans l'écran. Sinon zoom mini, avec défilement.
-  const scale = full
-    ? Math.min(1, fitW, eh / SHEET_H)
-    : Math.max(win.w > win.h ? 0.5 : 0.7, Math.min(1, fitW));
+  const W0 = SHEET_W + 24;
+  // Plein écran : la feuille entière remplit l'écran, sans marge. Échelle limitée par le côté serré,
+  // l'espace restant sur l'autre axe est absorbé par des colonnes (largeur) ou des lignes (hauteur) plus grandes.
+  const fs = Math.min(ew / W0, eh / SHEET_H);
+  const scale = full ? fs : Math.max(win.w > win.h ? 0.5 : 0.7, Math.min(1, ew / W0));
+  const fit = full
+    ? { extra: Math.max(0, ew / fs - W0), rowH: 28 + Math.max(0, (eh / fs - SHEET_H) / 20) }
+    : { extra: 0, rowH: 28 };
   const wrapStyle = rotated
     ? { top: 0, left: win.w, width: win.h, height: win.w, transformOrigin: "top left", transform: "rotate(90deg)" }
     : undefined;
   return (
     <div style={wrapStyle}
-      className={full ? `fixed z-[60] overflow-auto bg-surface flex items-center justify-center ${rotated ? "" : "inset-0"}` : ""}>
-      <Sheet sheet={sheet} setSheet={setSheet} exportRef={exportRef} scale={scale} addToast={addToast}
+      className={full ? `fixed z-[60] overflow-hidden bg-white ${rotated ? "" : "inset-0"}` : ""}>
+      <Sheet sheet={sheet} setSheet={setSheet} exportRef={exportRef} scale={scale} fit={fit} addToast={addToast}
         onClear={() => setSheet(null)} full={full} onToggleFull={toggleFull} />
     </div>
   );
